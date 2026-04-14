@@ -60,4 +60,12 @@ export const api = {
   marketSettingsGet: () => fetchJson('/api/market/settings'),
   marketSettingsSave: (data) => fetchJson('/api/market/settings', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }),
   marketTest: (source, apiKey) => fetchJson(`/api/market/test/${source}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ api_key: apiKey }) }),
+  marketTestYahooOption: () => fetchJson('/api/market/test/yahoo/option', { method: 'POST' }),
+
+  // Webull auth
+  webullStatus: () => fetchJson('/api/market/webull/status'),
+  webullMfa: (email) => fetchJson('/api/market/webull/mfa', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email }) }),
+  webullLogin: (data) => fetchJson('/api/market/webull/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }),
+  webullLogout: () => fetchJson('/api/market/webull/logout', { method: 'POST' }),
+  webullToken: (data) => fetchJson('/api/market/webull/token', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }),
 };

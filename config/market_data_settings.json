@@ -1,10 +1,14 @@
 {
-  "sources": ["finnhub", "yahoo"],
+  "sources": ["finnhub", "yahoo", "webull"],
   "finnhub": {
     "enabled": true,
     "api_key": "c2paoqhr01qnhraqbfn0d2paoqhr01qnhraqbfng"
   },
   "yahoo": {
+    "enabled": true,
+    "api_key": ""
+  },
+  "webull": {
     "enabled": true,
     "api_key": ""
   },

@@ -604,7 +604,28 @@ def _calc_cost_basis_for_account(conn, account_id):
             net_proceeds = cost_avg - comm - tax
             events.append({'symbol': symbol, 'type': 'SELL', 'qty': qty, 'cost_avg': cost_avg, 'cost_diluted': cost_avg, 'net_proceeds': net_proceeds, 'date': date or '1900-01-01'})
 
-    # 3. 补充未匹配的 Option Assignment
+    # 3. 读取期权交易（BUY/SELL 都算入成本基础）
+    cursor.execute(f'''
+        SELECT t.symbol, t.buy_sell, t.quantity, t.trade_price, t.trade_money, t.ib_commission, t.taxes, t.trade_date
+        FROM archive_trade t
+        WHERE {where_trade} AND t.asset_category = 'OPT'
+        ORDER BY t.trade_date
+    ''', params)
+    for row in cursor.fetchall():
+        symbol, bs, qty, price, trade_money, commission, taxes, date = row
+        qty = abs(safe_float(qty))
+        tm = safe_float(trade_money)
+        comm = abs(safe_float(commission)) if commission else 0
+        tax = abs(safe_float(taxes)) if taxes else 0
+        if bs == 'BUY':
+            cost_avg = abs(tm) + comm + tax
+            events.append({'symbol': symbol, 'type': 'BUY', 'qty': qty, 'cost_avg': cost_avg, 'cost_diluted': cost_avg, 'net_proceeds': 0, 'date': date or '1900-01-01'})
+        else:
+            cost_avg = abs(tm)
+            net_proceeds = cost_avg - comm - tax
+            events.append({'symbol': symbol, 'type': 'SELL', 'qty': qty, 'cost_avg': cost_avg, 'cost_diluted': cost_avg, 'net_proceeds': net_proceeds, 'date': date or '1900-01-01'})
+
+    # 4. 补充未匹配的 Option Assignment
     for key, assigns in assignments_by_date_sym.items():
         symbol = key[0]
         date = key[1]
@@ -618,7 +639,7 @@ def _calc_cost_basis_for_account(conn, account_id):
                 cost_diluted = a['strike'] * a['shares'] + abs(a['premium'])
                 events.append({'symbol': symbol, 'type': 'BUY', 'qty': a['shares'], 'cost_avg': cost_avg, 'cost_diluted': cost_diluted, 'net_proceeds': 0, 'date': date or '1900-01-01'})
 
-    # 4. 读取转入记录
+    # 5. 读取转入记录
     cursor.execute(f'''
         SELECT symbol, direction, quantity, position_amount, date
         FROM archive_transfer
@@ -894,8 +915,21 @@ def get_latest_positions(conn, account_id=None):
             qty = old_pv / old_mp if old_mp else 0
             item['positionValue'] = round(qty * live_price, 2)
             item['markPrice'] = round(live_price, 4)
+        if live_price and row[2] == 'OPTION':
+            old_pv = safe_float(row[3]) if row[3] is not None else 0
+            old_mp = safe_float(row[4]) if row[4] is not None else 0
+            contracts = old_pv / old_mp / 100 if old_mp else 0
+            item['positionValue'] = round(contracts * live_price * 100, 2)
+            item['markPrice'] = round(live_price, 4)
         if row[2] == 'OPTION':
-            item['estimatedPnl'] = round(option_pnl_map.get(symbol, 0) + safe_float(row[3]), 2)
+            # 使用实时价格覆盖后的 positionValue 计算 estimatedPnl
+            current_pv = item.get('positionValue', safe_float(row[3]) if row[3] is not None else 0)
+            item['estimatedPnl'] = round(option_pnl_map.get(symbol, 0) + current_pv, 2)
+            item['netPremium'] = round(option_pnl_map.get(symbol, 0), 2)
+            # 张数（期权合约数量），基于实时覆盖后的市值和价格
+            mp = item.get('markPrice', safe_float(row[4]) if row[4] is not None else 0)
+            pv = item.get('positionValue', safe_float(row[3]) if row[3] is not None else 0)
+            item['contracts'] = round(abs(pv) / abs(mp) / 100, 0) if mp else 0
         if row[2] == 'ETF':
             etfs.append(item)
         elif row[2] == 'OPTION':
@@ -2960,11 +2994,38 @@ def generate_dashboard_data(conn, account_id=None, label='COMBINED'):
     }
 
     # 如果存在实时市场价格，将 asOfDate 更新为当前时间（精确到分钟）
+    # 并基于 positions 表单独计算股价变动对净值的净影响，只调整 netLiquidation
     try:
         _cur = conn.cursor()
         _cur.execute("SELECT 1 FROM market_prices LIMIT 1")
         if _cur.fetchone():
             latest_date = datetime.now().strftime('%Y-%m-%d %H:%M')
+            try:
+                _cur.execute("SELECT symbol, price FROM market_prices")
+                mp_map = {r[0]: safe_float(r[1]) for r in _cur.fetchall() if r[1] is not None}
+                _cur.execute(
+                    "SELECT symbol, asset_type, position_value, position_value_in_base, mark_price "
+                    "FROM positions WHERE date = (SELECT MAX(date) FROM positions)"
+                )
+                delta = 0.0
+                for sym, at, pv, pv_base, mp in _cur.fetchall():
+                    pv = safe_float(pv)
+                    pv_base = safe_float(pv_base)
+                    mp = safe_float(mp)
+                    live_price = mp_map.get(sym)
+                    if live_price and at in ('STOCK', 'ETF') and pv and mp:
+                        qty = pv / mp
+                        fx = pv_base / pv if pv else 1.0
+                        live_pv_base = qty * live_price * fx
+                        delta += live_pv_base - pv_base
+                    elif live_price and at == 'OPTION' and pv and mp:
+                        contracts = pv / mp / 100
+                        fx = pv_base / pv if pv else 1.0
+                        live_pv_base = contracts * live_price * 100 * fx
+                        delta += live_pv_base - pv_base
+                balance_breakdown['netLiquidation'] = round(balance_breakdown['netLiquidation'] + delta, 2)
+            except Exception:
+                pass
     except Exception:
         pass
 

@@ -550,10 +550,13 @@ def _load_market_settings():
             return json.load(f)
     return {
         "sources": ["finnhub", "yahoo"],
+        "update_interval_minutes": 30,
         "finnhub": {"enabled": True, "api_key": os.environ.get("FINNHUB_API_KEY", "")},
         "yahoo": {"enabled": True, "api_key": ""},
         "polygon": {"enabled": False, "api_key": ""},
-        "alpaca": {"enabled": False, "api_key": ""}
+        "alpaca": {"enabled": False, "api_key": ""},
+        "webull": {"enabled": True, "api_key": ""},
+        "tradier": {"enabled": False, "api_key": ""}
     }
 
 
@@ -573,10 +576,24 @@ def api_market_settings_post():
     settings = _load_market_settings()
     if "sources" in data:
         settings["sources"] = data["sources"]
-    for src in ["finnhub", "yahoo", "polygon", "alpaca"]:
+    if "update_interval_minutes" in data:
+        v = int(data["update_interval_minutes"])
+        settings["update_interval_minutes"] = max(5, min(v, 1440))
+    for src in ["finnhub", "yahoo", "polygon", "alpaca", "webull", "tradier"]:
         if src in data:
             settings[src] = {**settings.get(src, {}), **data[src]}
     _save_market_settings(settings)
+    # reschedule market data job if scheduler is available
+    try:
+        scheduler = globals().get("_scheduler")
+        if scheduler:
+            scheduler.reschedule_job(
+                "market_data_update",
+                trigger="interval",
+                minutes=settings["update_interval_minutes"]
+            )
+    except Exception:
+        pass
     return jsonify({"success": True, "settings": settings})
 
 
@@ -584,6 +601,24 @@ def api_market_settings_post():
 # Market data (async with polling)
 # ------------------------------------------------------------------
 _manual_market_jobs = {}
+
+
+@app.route("/api/market/prices", methods=["GET"])
+def api_market_prices():
+    rows = execute(
+        "SELECT symbol, price, updated_at, source FROM market_prices WHERE user_id = %s ORDER BY symbol",
+        (PERSONAL_USER_ID,),
+    )
+    result = [
+        {
+            "symbol": r["symbol"],
+            "price": float(r["price"]) if r["price"] is not None else None,
+            "updatedAt": r["updated_at"].isoformat() if r["updated_at"] else None,
+            "source": r["source"],
+        }
+        for r in rows
+    ]
+    return jsonify(result)
 
 
 def _run_market_update(job_id: str):
@@ -658,6 +693,35 @@ def api_market_test(source):
                 if price is not None and float(price) > 0:
                     return jsonify({"success": True, "price": float(price), "sample": "AAPL"})
             return jsonify({"success": False, "error": r.get("error") or "无法获取有效价格，请检查 API Key"}), 400
+        elif source == "webull":
+            try:
+                from webull import webull
+                wb = webull()
+                resp = wb.get_quote("AAPL")
+                price = resp.get("close")
+                if price is not None and float(price) > 0:
+                    return jsonify({"success": True, "price": float(price), "sample": "AAPL"})
+                return jsonify({"success": False, "error": "Webull 返回数据异常"}), 400
+            except ImportError:
+                return jsonify({"success": False, "error": "webull 库未安装"}), 400
+            except Exception as e:
+                return jsonify({"success": False, "error": str(e)}), 400
+        elif source == "tradier":
+            import requests
+            if not api_key:
+                return jsonify({"success": False, "error": "API Key 不能为空"}), 400
+            headers = {"Authorization": f"Bearer {api_key}", "Accept": "application/json"}
+            resp = requests.get(
+                "https://api.tradier.com/v1/markets/quotes?symbols=AAPL",
+                headers=headers,
+                timeout=10,
+            )
+            r = resp.json()
+            quotes = r.get("quotes", {})
+            quote = quotes.get("quote") if isinstance(quotes.get("quote"), dict) else (quotes.get("quote", [])[0] if isinstance(quotes.get("quote"), list) and quotes.get("quote") else None)
+            if quote and quote.get("last") is not None and float(quote["last"]) > 0:
+                return jsonify({"success": True, "price": float(quote["last"]), "sample": "AAPL"})
+            return jsonify({"success": False, "error": "无法获取有效价格，请检查 API Key 或切换为 Sandbox Token"}), 400
         elif source == "alpaca":
             import requests
             if ":" not in api_key:
@@ -678,6 +742,147 @@ def api_market_test(source):
             return jsonify({"success": False, "error": "未知数据源"}), 400
     except Exception as e:
         return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route("/api/market/test/yahoo/option", methods=["POST"])
+def api_market_test_yahoo_option():
+    """测试 Yahoo Finance 期权行情（示例：QQQ 远期看涨期权，流动性高且不易过期）。"""
+    try:
+        import yfinance as yf
+        sample_symbol = "QQQ  270319C00480000"
+        underlying = "QQQ"
+        expiry = "2027-03-19"
+        opt_type = "C"
+        yahoo_sym = "QQQ270319C00480000"
+
+        ticker = yf.Ticker(underlying)
+        if expiry not in ticker.options:
+            return jsonify({"success": False, "error": "该到期日暂无期权数据"}), 400
+        chain = ticker.option_chain(expiry)
+        df = chain.calls if opt_type == "C" else chain.puts
+        row = df[df["contractSymbol"] == yahoo_sym]
+        if row.empty:
+            return jsonify({"success": False, "error": "未找到示例期权合约"}), 400
+        price = row.iloc[0]["lastPrice"]
+        if price is not None and float(price) > 0:
+            return jsonify({"success": True, "price": float(price), "sample": sample_symbol})
+        return jsonify({"success": False, "error": "获取到价格为空"}), 400
+    except ImportError:
+        return jsonify({"success": False, "error": "yfinance 库未安装"}), 400
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+# ------------------------------------------------------------------
+# Webull credentials (for options data)
+# ------------------------------------------------------------------
+WEBULL_CREDENTIALS_FILE = os.path.join(CONFIG_DIR, "webull_credentials.json")
+
+
+def _load_webull_credentials():
+    if os.path.exists(WEBULL_CREDENTIALS_FILE):
+        with open(WEBULL_CREDENTIALS_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    return {}
+
+
+def _save_webull_credentials(data):
+    with open(WEBULL_CREDENTIALS_FILE, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, ensure_ascii=False)
+
+
+@app.route("/api/market/webull/status", methods=["GET"])
+def api_webull_status():
+    creds = _load_webull_credentials()
+    return jsonify({
+        "success": True,
+        "loggedIn": bool(creds.get("access_token")),
+        "email": creds.get("email", "")
+    })
+
+
+@app.route("/api/market/webull/mfa", methods=["POST"])
+def api_webull_mfa():
+    data = request.get_json(force=True) or {}
+    account = data.get("email", "").strip()
+    if not account:
+        return jsonify({"success": False, "error": "账号不能为空"}), 400
+    try:
+        from webull import webull
+        wb = webull()
+        result = wb.get_mfa(account)
+        if result:
+            return jsonify({"success": True, "message": "验证码已发送"})
+        return jsonify({"success": False, "error": "发送验证码失败"}), 400
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route("/api/market/webull/token", methods=["POST"])
+def api_webull_token():
+    """手动注入 Webull Token（绕过登录/拼图验证）。"""
+    data = request.get_json(force=True) or {}
+    access_token = data.get("access_token", "").strip()
+    refresh_token = data.get("refresh_token", "").strip()
+    did = data.get("did", "").strip()
+    uuid_val = data.get("uuid", "").strip()
+    token_expire = data.get("token_expire", "").strip()
+    email = data.get("email", "").strip()
+
+    if not access_token:
+        return jsonify({"success": False, "error": "access_token 不能为空"}), 400
+
+    creds = {
+        "email": email,
+        "access_token": access_token,
+        "refresh_token": refresh_token,
+        "did": did,
+        "uuid": uuid_val,
+        "token_expire": token_expire,
+    }
+    _save_webull_credentials(creds)
+    return jsonify({"success": True, "message": "Token 已保存"})
+
+
+@app.route("/api/market/webull/login", methods=["POST"])
+def api_webull_login():
+    data = request.get_json(force=True) or {}
+    email = data.get("email", "").strip()
+    password = data.get("password", "").strip()
+    device_name = data.get("device_name", "IBDashboard").strip()
+    mfa_code = data.get("mfa_code", "").strip()
+
+    if not email or not password:
+        return jsonify({"success": False, "error": "账号和密码不能为空"}), 400
+
+    try:
+        from webull import webull
+        wb = webull()
+        result = wb.login(email, password, device_name, mfa_code)
+        if "accessToken" not in result or not result.get("accessToken"):
+            return jsonify({"success": False, "error": result.get("msg") or "登录失败"}), 400
+
+        creds = {
+            "email": email,
+            "password_encrypted": encrypt_token(password),
+            "device_name": device_name,
+            "access_token": wb._access_token,
+            "refresh_token": wb._refresh_token,
+            "token_expire": wb._token_expire,
+            "uuid": wb._uuid,
+            "account_id": wb._account_id,
+        }
+        _save_webull_credentials(creds)
+        return jsonify({"success": True, "message": "登录成功"})
+    except Exception as e:
+        return jsonify({"success": False, "error": str(e)}), 500
+
+
+@app.route("/api/market/webull/logout", methods=["POST"])
+def api_webull_logout():
+    if os.path.exists(WEBULL_CREDENTIALS_FILE):
+        os.remove(WEBULL_CREDENTIALS_FILE)
+    return jsonify({"success": True, "message": "已退出登录"})
 
 
 # ------------------------------------------------------------------
@@ -701,16 +906,17 @@ if __name__ == "__main__":
     from scripts.market_data import scheduled_update_all
 
     _scheduler = BackgroundScheduler()
+    market_interval = _load_market_settings().get("update_interval_minutes", 30)
     _scheduler.add_job(
         scheduled_update_all,
         "interval",
-        minutes=30,
+        minutes=market_interval,
         id="market_data_update",
         replace_existing=True
     )
     _reschedule_flex_sync(_scheduler)
     _scheduler.start()
-    print("📈 Market data scheduler started (every 30 min)")
+    print(f"📈 Market data scheduler started (every {market_interval} min)")
 
     print("🚀 Personal server running at http://localhost:8081")
     app.run(host="0.0.0.0", port=8081, debug=False)

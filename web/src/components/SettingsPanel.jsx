@@ -20,27 +20,30 @@ export default function SettingsPanel() {
   const manualTimerRef = useRef(null);
 
   // Market data settings
-  const [marketSources, setMarketSources] = useState(['finnhub', 'yahoo']);
+  const [marketSources, setMarketSources] = useState(['finnhub', 'yahoo', 'webull', 'tradier']);
   const [marketFinnhub, setMarketFinnhub] = useState({ enabled: true, api_key: '' });
   const [marketYahoo, setMarketYahoo] = useState({ enabled: true, api_key: '' });
+  const [marketWebull, setMarketWebull] = useState({ enabled: true, api_key: '' });
+  const [marketTradier, setMarketTradier] = useState({ enabled: false, api_key: '' });
   const [marketPolygon, setMarketPolygon] = useState({ enabled: false, api_key: '' });
   const [marketAlpaca, setMarketAlpaca] = useState({ enabled: false, api_key: '' });
+  const [marketUpdateInterval, setMarketUpdateInterval] = useState(30);
   const [marketStatus, setMarketStatus] = useState('idle'); // idle | running | done | failed
   const [marketMessage, setMarketMessage] = useState('');
   const marketTimerRef = useRef(null);
   const [testStatus, setTestStatus] = useState({}); // { finnhub: { status, message }, ... }
 
+  // Webull login state
+  const [webullLoggedIn, setWebullLoggedIn] = useState(false);
+
   const [logs, setLogs] = useState([]);
 
-  const INTERVAL_OPTIONS = [
-    { value: 30, label: '每 30 分钟' },
-    { value: 60, label: '每 1 小时' },
-    { value: 120, label: '每 2 小时' },
-    { value: 240, label: '每 4 小时' },
-    { value: 360, label: '每 6 小时' },
-    { value: 720, label: '每 12 小时' },
-    { value: 1440, label: '每 24 小时' },
-  ];
+  const formatIntervalLabel = (minutes) => {
+    if (minutes < 60) return `每 ${minutes} 分钟`;
+    if (minutes === 60) return '每 1 小时';
+    if (minutes < 1440) return `每 ${minutes / 60} 小时`;
+    return '每 24 小时';
+  };
 
   useEffect(() => {
     if (!settingsOpen) return;
@@ -54,8 +57,11 @@ export default function SettingsPanel() {
       setMarketSources(data.sources || ['finnhub', 'yahoo']);
       setMarketFinnhub(data.finnhub || { enabled: true, api_key: '' });
       setMarketYahoo(data.yahoo || { enabled: true, api_key: '' });
+      setMarketWebull(data.webull || { enabled: true, api_key: '' });
+      setMarketTradier(data.tradier || { enabled: false, api_key: '' });
       setMarketPolygon(data.polygon || { enabled: false, api_key: '' });
       setMarketAlpaca(data.alpaca || { enabled: false, api_key: '' });
+      setMarketUpdateInterval(data.update_interval_minutes || 30);
     }).catch(() => {});
     loadLogs();
     return () => {
@@ -183,8 +189,11 @@ export default function SettingsPanel() {
     try {
       await api.marketSettingsSave({
         sources: marketSources,
+        update_interval_minutes: marketUpdateInterval,
         finnhub: marketFinnhub,
         yahoo: marketYahoo,
+        webull: marketWebull,
+        tradier: marketTradier,
         polygon: marketPolygon,
         alpaca: marketAlpaca,
       });
@@ -225,6 +234,8 @@ export default function SettingsPanel() {
     }
   };
 
+
+
   const handleTestMarket = async (source, apiKey) => {
     setTestStatus((prev) => ({ ...prev, [source]: { status: 'running', message: '测试中...' } }));
     try {
@@ -236,6 +247,20 @@ export default function SettingsPanel() {
       }
     } catch (e) {
       setTestStatus((prev) => ({ ...prev, [source]: { status: 'error', message: `✗ ${e.message || '网络错误'}` } }));
+    }
+  };
+
+  const handleTestYahooOption = async () => {
+    setTestStatus((prev) => ({ ...prev, yahoo_option: { status: 'running', message: '测试中...' } }));
+    try {
+      const data = await api.marketTestYahooOption();
+      if (data.success) {
+        setTestStatus((prev) => ({ ...prev, yahoo_option: { status: 'success', message: `✓ 期权测试成功 ${data.sample}=${data.price}` } }));
+      } else {
+        setTestStatus((prev) => ({ ...prev, yahoo_option: { status: 'error', message: `✗ ${data.error || '测试失败'}` } }));
+      }
+    } catch (e) {
+      setTestStatus((prev) => ({ ...prev, yahoo_option: { status: 'error', message: `✗ ${e.message || '网络错误'}` } }));
     }
   };
 
@@ -282,7 +307,7 @@ export default function SettingsPanel() {
             <div className="mb-3 text-sm">
               {autoSync ? (
                 <span className="text-green-600">
-                  自动同步已开启 · {INTERVAL_OPTIONS.find((o) => o.value === syncIntervalMinutes)?.label}
+                  自动同步已开启 · {formatIntervalLabel(syncIntervalMinutes)}
                 </span>
               ) : (
                 <span className="text-[var(--gray)]">自动同步已暂停</span>
@@ -310,18 +335,24 @@ export default function SettingsPanel() {
                 />
               </div>
               <div>
-                <label className="mb-1 block text-sm text-[var(--gray)]">同步间隔</label>
-                <select
+                <label className="mb-1 block text-sm text-[var(--gray)]">同步间隔（分钟）</label>
+                <input
+                  type="number"
+                  min={5}
+                  max={1440}
+                  step={1}
                   value={syncIntervalMinutes}
-                  onChange={(e) => setSyncIntervalMinutes(Number(e.target.value))}
+                  onChange={(e) => {
+                    let v = Number(e.target.value);
+                    if (Number.isNaN(v)) v = 10;
+                    if (v < 5) v = 5;
+                    if (v > 1440) v = 1440;
+                    setSyncIntervalMinutes(v);
+                  }}
                   disabled={!autoSync}
-                  className="w-full rounded-lg border border-[var(--light-gray)] bg-white px-3 py-2 text-sm outline-none focus:border-black disabled:opacity-50"
-                >
-                  {INTERVAL_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>{opt.label}</option>
-                  ))}
-                </select>
-                <p className="mt-1 text-xs text-[var(--gray)]">由后端 APScheduler 自动调度，无需配置系统 cron</p>
+                  className="w-full rounded-lg border border-[var(--light-gray)] px-3 py-2 text-sm outline-none focus:border-black disabled:opacity-50"
+                />
+                <p className="mt-1 text-xs text-[var(--gray)]">范围 5~1440 分钟，当前约 {formatIntervalLabel(syncIntervalMinutes)}</p>
               </div>
               <div className="flex items-center gap-2">
                 <input
@@ -457,6 +488,108 @@ export default function SettingsPanel() {
                     {testStatus['yahoo'].message}
                   </div>
                 )}
+                <div className="mt-2 flex items-center justify-between gap-2">
+                  <p className="text-xs text-[var(--gray)]">支持期权实时行情（IB 格式自动映射）</p>
+                  <button
+                    onClick={handleTestYahooOption}
+                    disabled={testStatus['yahoo_option']?.status === 'running'}
+                    className="rounded border border-[var(--light-gray)] px-3 py-1.5 text-xs hover:bg-[var(--lighter-gray)] disabled:opacity-50"
+                  >{testStatus['yahoo_option']?.status === 'running' ? '测试中...' : '测试期权'}</button>
+                </div>
+                {testStatus['yahoo_option']?.status && (
+                  <div className={`mt-1.5 text-xs ${testStatus['yahoo_option'].status === 'success' ? 'text-green-600' : testStatus['yahoo_option'].status === 'error' ? 'text-red-600' : 'text-blue-600'}`}>
+                    {testStatus['yahoo_option'].message}
+                  </div>
+                )}
+              </div>
+
+              {/* Webull */}
+              <div className="rounded-lg border border-[var(--lighter-gray)] p-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <input
+                      id="src_webull"
+                      type="checkbox"
+                      checked={marketSources.includes('webull')}
+                      onChange={() => toggleMarketSource('webull')}
+                      className="h-4 w-4"
+                    />
+                    <label htmlFor="src_webull" className="text-sm font-medium">Webull</label>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <button
+                      onClick={() => moveMarketSource('webull', 'up')}
+                      disabled={marketSources.indexOf('webull') <= 0}
+                      className="rounded border border-[var(--light-gray)] px-2 py-0.5 text-xs hover:bg-[var(--lighter-gray)] disabled:opacity-40"
+                    >▲</button>
+                    <button
+                      onClick={() => moveMarketSource('webull', 'down')}
+                      disabled={marketSources.indexOf('webull') >= marketSources.length - 1 || marketSources.indexOf('webull') === -1}
+                      className="rounded border border-[var(--light-gray)] px-2 py-0.5 text-xs hover:bg-[var(--lighter-gray)] disabled:opacity-40"
+                    >▼</button>
+                  </div>
+                </div>
+                <div className="mt-2 flex items-center justify-between gap-2">
+                  <p className="text-xs text-[var(--gray)]">美股实时行情，无需 API Key，通过 webull 库获取</p>
+                  <button
+                    onClick={() => handleTestMarket('webull', '')}
+                    disabled={testStatus['webull']?.status === 'running'}
+                    className="rounded border border-[var(--light-gray)] px-3 py-1.5 text-xs hover:bg-[var(--lighter-gray)] disabled:opacity-50"
+                  >{testStatus['webull']?.status === 'running' ? '测试中...' : '测试连接'}</button>
+                </div>
+                {testStatus['webull']?.status && (
+                  <div className={`mt-1.5 text-xs ${testStatus['webull'].status === 'success' ? 'text-green-600' : testStatus['webull'].status === 'error' ? 'text-red-600' : 'text-blue-600'}`}>
+                    {testStatus['webull'].message}
+                  </div>
+                )}
+
+              </div>
+
+              {/* Tradier */}
+              <div className="rounded-lg border border-[var(--lighter-gray)] p-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <input
+                      id="src_tradier"
+                      type="checkbox"
+                      checked={marketSources.includes('tradier')}
+                      onChange={() => toggleMarketSource('tradier')}
+                      className="h-4 w-4"
+                    />
+                    <label htmlFor="src_tradier" className="text-sm font-medium">Tradier</label>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <button
+                      onClick={() => moveMarketSource('tradier', 'up')}
+                      disabled={marketSources.indexOf('tradier') <= 0}
+                      className="rounded border border-[var(--light-gray)] px-2 py-0.5 text-xs hover:bg-[var(--lighter-gray)] disabled:opacity-40"
+                    >▲</button>
+                    <button
+                      onClick={() => moveMarketSource('tradier', 'down')}
+                      disabled={marketSources.indexOf('tradier') >= marketSources.length - 1 || marketSources.indexOf('tradier') === -1}
+                      className="rounded border border-[var(--light-gray)] px-2 py-0.5 text-xs hover:bg-[var(--lighter-gray)] disabled:opacity-40"
+                    >▼</button>
+                  </div>
+                </div>
+                <div className="mt-2 flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={marketTradier.api_key || ''}
+                    onChange={(e) => setMarketTradier((s) => ({ ...s, api_key: e.target.value }))}
+                    placeholder="Tradier Access Token（支持美股/ETF/期权实时数据）"
+                    className="flex-1 rounded border border-[var(--light-gray)] px-2 py-1.5 text-xs outline-none focus:border-black"
+                  />
+                  <button
+                    onClick={() => handleTestMarket('tradier', marketTradier.api_key || '')}
+                    disabled={testStatus['tradier']?.status === 'running'}
+                    className="rounded border border-[var(--light-gray)] px-3 py-1.5 text-xs hover:bg-[var(--lighter-gray)] disabled:opacity-50"
+                  >{testStatus['tradier']?.status === 'running' ? '测试中...' : '测试连接'}</button>
+                </div>
+                {testStatus['tradier']?.status && (
+                  <div className={`mt-1.5 text-xs ${testStatus['tradier'].status === 'success' ? 'text-green-600' : testStatus['tradier'].status === 'error' ? 'text-red-600' : 'text-blue-600'}`}>
+                    {testStatus['tradier'].message}
+                  </div>
+                )}
               </div>
 
               {/* Polygon */}
@@ -554,6 +687,24 @@ export default function SettingsPanel() {
               </div>
             </div>
 
+            <div className="mb-3 flex items-center gap-3">
+              <label className="text-sm text-[var(--gray)]">自动刷新间隔（分钟）</label>
+              <input
+                type="number"
+                min={5}
+                max={1440}
+                step={1}
+                value={marketUpdateInterval}
+                onChange={(e) => {
+                  let v = Number(e.target.value);
+                  if (Number.isNaN(v)) v = 10;
+                  if (v < 5) v = 5;
+                  if (v > 1440) v = 1440;
+                  setMarketUpdateInterval(v);
+                }}
+                className="w-24 rounded border border-[var(--light-gray)] px-2 py-1 text-sm outline-none focus:border-black"
+              />
+            </div>
             <div className="flex gap-2">
               <button
                 onClick={handleSaveMarket}
