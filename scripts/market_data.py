@@ -113,6 +113,65 @@ def _fetch_finnhub_prices(symbols, api_key):
     return prices
 
 
+def _fetch_yahoo_option_prices(option_symbols):
+    """使用 yfinance 1.2+ 获取期权实时价格（通过 option_chain）。"""
+    prices = {}
+    if not option_symbols:
+        return prices
+    try:
+        import yfinance as yf
+    except ImportError:
+        print("[market] yfinance not installed, skipping Yahoo options")
+        return prices
+
+    from collections import defaultdict
+
+    def _parse_ib_option(sym):
+        parts = sym.strip().split()
+        if len(parts) != 2:
+            return None
+        underlying = parts[0]
+        code = parts[1]
+        if len(code) < 15:
+            return None
+        yr = '20' + code[0:2]
+        mon = code[2:4]
+        day = code[4:6]
+        pc = code[6].upper()
+        strike = int(code[7:]) / 1000
+        expiry = f"{yr}-{mon}-{day}"
+        return underlying, expiry, strike, pc
+
+    groups = defaultdict(list)
+    for sym in option_symbols:
+        parsed = _parse_ib_option(sym)
+        if parsed:
+            groups[(parsed[0], parsed[1])].append((sym, parsed[2], parsed[3]))
+
+    for (underlying, expiry), opts in groups.items():
+        try:
+            chain = yf.Ticker(underlying).option_chain(expiry)
+            for sym, strike, pc in opts:
+                df = chain.puts if pc == 'P' else chain.calls
+                row = df[df['strike'] == strike]
+                if not row.empty:
+                    last = float(row['lastPrice'].values[0])
+                    bid = float(row['bid'].values[0]) if row['bid'].values[0] is not None else 0
+                    ask = float(row['ask'].values[0]) if row['ask'].values[0] is not None else 0
+                    price = last
+                    if bid > 0 and ask > 0:
+                        midpoint = round((bid + ask) / 2, 2)
+                        if price == 0 or price != price or abs(price - midpoint) > midpoint * 0.5:
+                            price = midpoint
+                    if (price == 0 or price != price) and bid > 0 and ask > 0:
+                        price = round((bid + ask) / 2, 2)
+                    if price > 0:
+                        prices[sym] = price
+        except Exception as e:
+            print(f"[market] Yahoo option error for {underlying} {expiry}: {e}")
+    return prices
+
+
 def _fetch_yahoo_prices(symbols):
     """使用 yfinance 获取股价，优先取盘后/盘前价，否则取常规收盘价。"""
     prices = {}
@@ -397,6 +456,33 @@ def update_market_prices(user_id=None):
                 )
 
         print(f"[market] Updated {len(fetched)} equity prices for {uid}.")
+
+        # Update option prices via Yahoo Finance option chains
+        option_rows = execute(
+            "SELECT DISTINCT symbol FROM positions WHERE user_id = %s AND asset_type = 'OPTION'",
+            (uid,)
+        )
+        option_symbols = [r["symbol"] for r in option_rows if r["symbol"]]
+        if option_symbols:
+            print(f"[market] Updating {len(option_symbols)} option prices via Yahoo for {uid}...")
+            option_prices = _fetch_yahoo_option_prices(option_symbols)
+            if option_prices:
+                with get_cursor() as cur:
+                    for sym, price in option_prices.items():
+                        cur.execute(
+                            f"""
+                            INSERT INTO market_prices (symbol, price, updated_at, source, user_id)
+                            VALUES (%s, %s, NOW(), %s, %s)
+                            ON CONFLICT ({conflict_target}) DO UPDATE SET
+                                price = EXCLUDED.price,
+                                updated_at = EXCLUDED.updated_at,
+                                source = EXCLUDED.source,
+                                user_id = EXCLUDED.user_id
+                            """,
+                            (sym, price, "yahoo-options", uid),
+                        )
+                print(f"[market] Updated {len(option_prices)} option prices for {uid}.")
+
         if fetched:
             _regenerate_dashboards_for_user(uid)
             _invalidate_dashboard_cache(uid)
