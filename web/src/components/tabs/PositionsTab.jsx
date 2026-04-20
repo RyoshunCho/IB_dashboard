@@ -227,8 +227,9 @@ function OptionExpiry({ options }) {
   opts.sort((a, b) => a.days - b.days);
 
   return (
-    <div>
-      <div className="mb-2 grid grid-cols-[50px_70px_50px_1fr_50px_70px_80px_60px_80px_85px_85px_85px] gap-2 rounded-t-lg bg-[var(--lighter-gray)] px-3 py-2 text-xs font-semibold text-[var(--gray)]">
+    <div className="overflow-x-auto">
+      <div className="min-w-[800px]">
+        <div className="mb-2 grid grid-cols-[50px_70px_50px_1fr_50px_70px_80px_60px_80px_85px_85px_85px] gap-2 rounded-t-lg bg-[var(--lighter-gray)] px-3 py-2 text-xs font-semibold text-[var(--gray)]">
         <div className="text-center">天数</div>
         <div>标的</div>
         <div>类型</div>
@@ -271,6 +272,7 @@ function OptionExpiry({ options }) {
           </div>
         );
       })}
+      </div>
     </div>
   );
 }
@@ -344,14 +346,14 @@ export default function PositionsTab() {
 
   const totalUnrealized = filteredPositions.reduce((s, p) => {
     const costPrice = costMode === 'diluted' ? (p.dilutedCostBasisPrice || 0) : (p.avgCostBasisPrice || 0);
-    const qty = p.markPrice ? p.positionValue / p.markPrice : 0;
+    const qty = p.quantity != null ? p.quantity : (p.markPrice ? p.positionValue / p.markPrice : 0);
     const costMoney = costPrice && qty ? costPrice * qty : (costMode === 'diluted' ? (p.dilutedCostBasisMoney || 0) : (p.avgCostBasisMoney || 0));
     return s + ((p.positionValue || 0) - costMoney);
   }, 0);
 
   const sortedPositions = useMemo(() => {
     const enriched = filteredPositions.map((p) => {
-      const qty = p.markPrice ? p.positionValue / p.markPrice : 0;
+      const qty = p.quantity != null ? p.quantity : (p.markPrice ? p.positionValue / p.markPrice : 0);
       const costPrice = costMode === 'diluted' ? (p.dilutedCostBasisPrice || 0) : (p.avgCostBasisPrice || 0);
       const costMoney = costPrice && qty ? costPrice * qty : (costMode === 'diluted' ? (p.dilutedCostBasisMoney || 0) : (p.avgCostBasisMoney || 0));
       const unrealized = (p.positionValue || 0) - costMoney;

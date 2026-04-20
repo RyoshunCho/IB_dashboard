@@ -314,6 +314,64 @@ python3 -c "from scripts.market_data import scheduled_update_all; scheduled_upda
 
 ## 更新记录
 
+### 2026-04-20
+
+**修复 1：杠杆 & 资金效率板块数据错误 + 单位不跟随货币切换**
+
+- **问题（后端）**：`scripts/sqlite_to_dashboard.py` 的 `get_leverage_metrics` 完全依赖 `archive_open_position.asset_category` 字段进行分类汇总，且缺少 `CAST(position_value AS REAL)` 转换。当该字段为空或格式异常时，股票/ETF/期权市值大量漏算，combined 账户甚至出现 `netLiquidation=-0.0`、`stockMarketValue=0.0` 等错误结果，导致杠杆率和总敞口严重失真。
+- **问题（前端）**：`OverviewTab.jsx` 的「杠杆 & 资金效率」板块直接显示原始数值，没有使用 `convertCurrency`，因此点击顶部 Hero 区域的 USD/CNH 货币切换按钮时，该板块的金额始终显示为基础货币（¥），不会随用户选择切换。
+- **修复内容**：
+  - `scripts/sqlite_to_dashboard.py`：
+    - 在 `get_leverage_metrics` 中增加 `infer_category` 逻辑（与 `balanceBreakdown` 保持一致），当 `asset_category` 为空时根据 symbol/description 自动推断股票/ETF/期权。
+    - SQL 中增加 `CAST(position_value AS REAL)` 与 `CAST(fx_rate_to_base AS REAL)`，避免文本类型导致乘法失效。
+    - 在 `generate_dashboard_data` 中增加交叉校验：用 `balanceBreakdown` 中已校验过的 `stockValue`/`etfValue`/`optionValue`/`netLiquidation` 覆盖修正 `leverageMetrics`，确保两侧数据绝对一致，并重新计算 `grossExposure` 与 `leverageRatio`。
+  - `web/src/components/tabs/OverviewTab.jsx`：为「杠杆 & 资金效率」板块的所有金额字段（净资产、股票市值、ETF 市值、期权市值、总敞口、累计利息成本）统一加上 `convertCurrency(..., displayCurrency, baseCurrency, fxRates)`，使其与首页 KPI 行为一致：点击 **USD** 显示美元 `$`，点击 **CNH/BASE** 显示人民币 `¥`。
+- **部署**：已重新构建前端静态资源并上传服务器，清除 Redis 缓存与旧 dashboard JSON，数据已重新生成。
+
+**修复 2：持仓明细（Positions）combined 账户市价显示错误**
+
+- **问题**：`get_latest_positions` 在 `account_id=None`（combined/合并账户）时，使用 `mark_price_in_base`（基础货币单价）作为 `markPrice` 返回给前端。对于非 USD 持仓（如法兰克福交易所 GDR `HY9H`，原始收盘价 EUR 690.0），前端却显示为 CNH 4,702.76，币种与数值严重不匹配。同时前端计算数量时使用 `positionValue / markPrice`，导致币种不一致时数量也错误。
+- **修复内容**：
+  - `scripts/sqlite_to_dashboard.py`：
+    - combined 分支中，`markPrice` 改为使用原始 `mark_price`（原始币种收盘价），不再使用 `mark_price_in_base`。
+    - `processed_rows` 中额外追加 `quantity` 字段，避免前端通过 `positionValue / markPrice` 反推数量。
+    - 单账户分支同样在 `processed_rows` 中追加 `quantity`。
+    - `live_price` 覆盖逻辑统一使用 `quantity` 字段计算，避免依赖 `positionValue / markPrice`。
+  - `web/src/components/tabs/PositionsTab.jsx`：
+    - 数量计算优先使用后端返回的 `p.quantity`，fallback 到 `positionValue / markPrice`。
+    - 未实现盈亏汇总同样优先使用 `p.quantity`。
+- **效果**：combined 账户持仓明细中，`HY9H` 等外币标的现在正确显示原始收盘价（如 EUR 690.0），市值仍保持 base currency 汇总值（CNH 940,552.80），数量固定为实际股数（200）。当 Yahoo/Finnhub 获取不到实时价格时，自动回退到 XML 报表中的收盘价。
+
+### 2026-04-20（推广版 & 移动端适配 & 数据修复）
+
+**修复 3：真实数据被 Demo 覆盖（大小写匹配问题）**
+
+- **问题**：`accounts_config.json` 中的账户 id 是小写的 `u12672188`，但数据文件名是 `dashboard_U12345678_...json`（大写 U）。后端 `_generate_dashboard_for_account` 严格匹配大小写，找不到文件就退回到 `demo_dashboard.json`，导致切换账户后始终显示 Demo 数据（¥1,000,000）。
+- **修复**：在 `_generate_dashboard_for_account` 中增加大小写不敏感匹配逻辑，找不到精确匹配时，遍历 `data/` 目录做 `lower()` 对比，确保无论前端传大写还是小写都能正确找到真实数据文件。
+- **操作**：修改 `server_personal.py` → 重启 gunicorn → 清除 Redis 缓存。
+
+**修复 4：推广组件（弹窗 + 加入群聊）与纯净版切换**
+
+- **需求**：个人推广版需要微信群聊弹窗和"加入群聊"按钮，但给别人源码时要去掉这些推广元素。
+- **实现**：
+  - 新增 `web/src/config/features.js` — 总开关 `enablePromotion` + 文案配置（群名称、弹窗标题、二维码路径等）。
+  - 新增 `web/src/components/promotion/` — `CommunityModal.jsx`（弹窗）、`CommunityButton.jsx`（按钮）。
+  - 修改 `Layout.jsx` 集成按钮和弹窗；弹窗自动延时弹出，支持 ESC/遮罩/今日不再提示。
+- **纯净版切换**：把 `features.js` 中 `enablePromotion: false`，重新构建 `npm run build` 即可，所有推广组件完全消失。
+- **二维码**：把群二维码图片放到 `web/public/qrcode.png`，构建后自动复制到 `dist/`。
+
+**修复 5：手机端适配**
+
+- **导航栏**：
+  - tabs 区域改为横向滚动（`overflow-x-auto` + 隐藏滚动条），防止小屏挤爆。
+  - 按钮文字在手机上隐藏，只显示图标（💬 ❓ ⚙️），节省空间。
+  - 更新时间、用户名在手机端隐藏；页面边距从 `px-6` 缩小为 `px-3 md:px-6`。
+- **表格**：持仓页「期权到期提醒」的 12 列复杂网格加 `overflow-x-auto` + `min-w-[800px]`，小屏可左右滑动。
+- **日历**：业绩页「盈亏日历」加 `overflow-x-auto` + `min-w-[300px]`，防止 7 列被压扁。
+- **图表**：`index.css` 中 `.chart-container` 高度在移动端从 300px 降到 220px。
+
+---
+
 ### 2025-04-19
 
 **修复：成本基础重复计算导致持仓盈亏显示错误**

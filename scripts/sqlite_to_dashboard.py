@@ -773,7 +773,12 @@ def get_latest_positions(conn, account_id=None):
             WHERE p.account_id = ? AND p.date = (SELECT MAX(date) FROM positions WHERE account_id = ?)
             ORDER BY p.asset_type, p.symbol
         ''', (account_id, account_id))
-        processed_rows = cursor.fetchall()
+        processed_rows = []
+        for row in cursor.fetchall():
+            pv = safe_float(row[3]) if row[3] is not None else 0
+            mp = safe_float(row[4]) if row[4] is not None else 0
+            qty = pv / mp if mp else 0
+            processed_rows.append(row + (qty,))
     else:
         cursor.execute('SELECT DISTINCT account_id FROM positions')
         accounts = [r[0] for r in cursor.fetchall() if r[0]]
@@ -838,7 +843,7 @@ def get_latest_positions(conn, account_id=None):
                         'description': row[1],
                         'assetType': row[2],
                         'positionValue': pv,
-                        'markPrice': mp,
+                        'markPrice': mp_local,
                         '_qty': qty,
                         'currency': currency,
                         'costBasisMoney': cbm,
@@ -853,14 +858,13 @@ def get_latest_positions(conn, account_id=None):
         processed_rows = []
         for v in agg.values():
             qty = v['_qty']
-            v['markPrice'] = (v['positionValue'] / qty) if qty else 0
             v['costBasisPrice'] = (v['costBasisMoney'] / qty) if qty else 0
             v['quantity'] = qty
             del v['_qty']
             processed_rows.append((
                 v['symbol'], v['description'], v['assetType'], v['positionValue'],
                 v['markPrice'], v['currency'], None, v['costBasisMoney'],
-                v['costBasisPrice'], v['fifoPnlUnrealized']
+                v['costBasisPrice'], v['fifoPnlUnrealized'], v['quantity']
             ))
 
     # Best-effort 期权盈亏估算（基于 archive_trade proceeds 累计净现金流 + 当前市值）
@@ -891,12 +895,14 @@ def get_latest_positions(conn, account_id=None):
     for row in processed_rows:
         symbol = row[0]
         cb = cost_map.get(symbol, {})
+        qty = row[10] if len(row) > 10 else (safe_float(row[3]) / safe_float(row[4]) if safe_float(row[4]) else 0)
         item = {
             'symbol': symbol,
             'description': row[1],
             'assetType': row[2],
             'positionValue': row[3],
             'markPrice': row[4],
+            'quantity': round(qty, 2),
             'currency': row[5] or 'USD',
             'fxRateToBase': safe_float(row[6]) if row[6] else None,
             'costBasisMoney': safe_float(row[7]) if row[7] is not None else None,
@@ -913,15 +919,10 @@ def get_latest_positions(conn, account_id=None):
         }
         live_price = live_price_map.get(symbol)
         if live_price and row[2] in ('STOCK', 'ETF'):
-            old_pv = safe_float(row[3]) if row[3] is not None else 0
-            old_mp = safe_float(row[4]) if row[4] is not None else 0
-            qty = old_pv / old_mp if old_mp else 0
             item['positionValue'] = round(qty * live_price, 2)
             item['markPrice'] = round(live_price, 4)
         if live_price and row[2] == 'OPTION':
-            old_pv = safe_float(row[3]) if row[3] is not None else 0
-            old_mp = safe_float(row[4]) if row[4] is not None else 0
-            contracts = old_pv / old_mp / 100 if old_mp else 0
+            contracts = qty / 100 if qty else 0
             item['positionValue'] = round(contracts * live_price * 100, 2)
             item['markPrice'] = round(live_price, 4)
         if row[2] == 'OPTION':
@@ -1664,21 +1665,70 @@ def get_cost_breakdown(conn, account_id=None):
 
 
 def get_leverage_metrics(conn, account_id=None):
-    """杠杆与资金效率：融资利息、做空成本、现金闲置"""
+    """杠杆与资金效率：融资利息、做空成本、现金闲置、期权敞口"""
     cursor = conn.cursor()
-    # 最新权益摘要（取最近一日）
-    es_sql = '''
-        SELECT report_date, cash, total, stock
-        FROM archive_equity_summary_by_report_date_in_base
-        WHERE {where}
-        ORDER BY report_date DESC
-        LIMIT 1
-    '''
+
+    # 净资产：从 daily_nav 取最新 ending_value（和总览页面保持一致）
     if account_id:
-        cursor.execute(es_sql.format(where='stmt_account_id = ?'), (account_id,))
+        cursor.execute('SELECT ending_value FROM daily_nav WHERE account_id = ? ORDER BY date DESC LIMIT 1', (account_id,))
     else:
-        cursor.execute(es_sql.format(where='1=1'))
-    es_row = cursor.fetchone()
+        cursor.execute('SELECT SUM(ending_value) FROM daily_nav WHERE date = (SELECT MAX(date) FROM daily_nav)')
+    nav_row = cursor.fetchone()
+    net_liq = safe_float(nav_row[0]) if nav_row else 0.0
+
+    # 分类聚合持仓市值（股票 / ETF / 期权）
+    pos_where = 'stmt_account_id = ?' if account_id else '1=1'
+    pos_params = (account_id,) if account_id else ()
+
+    def _agg_mv(category_condition):
+        sql = f'''
+            SELECT COALESCE(SUM(position_value * COALESCE(NULLIF(fx_rate_to_base, ''), 1)), 0)
+            FROM archive_open_position
+            WHERE {pos_where} AND {category_condition}
+              AND stmt_date = (SELECT MAX(stmt_date) FROM archive_open_position WHERE {pos_where})
+        '''
+        cursor.execute(sql, pos_params + pos_params)
+        return safe_float(cursor.fetchone()[0])
+
+    # 股票市值（排除 ETF、期权）
+    # 修正：当 asset_category 为空时参考 balanceBreakdown 的推断逻辑
+    def _infer_category(symbol, description):
+        etf_symbols = {'QQQ', 'QQQM', 'QQQI', 'SPY', 'SPYM', 'VOO', 'SGOV', 'SOXX', 'EWY', 'JEPI', 'BOXX'}
+        desc = (description or '').upper()
+        sym = symbol or ''
+        if 'ETF' in desc or sym in etf_symbols:
+            return 'ETF'
+        if any(x in sym for x in ['  ', 'P', 'C']) and len(sym) > 6:
+            return 'OPT'
+        return 'STK'
+
+    cursor.execute(f'''
+        SELECT asset_category, symbol, description,
+               COALESCE(SUM(CAST(position_value AS REAL) * COALESCE(CAST(NULLIF(fx_rate_to_base, '') AS REAL), 1)), 0)
+        FROM archive_open_position
+        WHERE {pos_where}
+          AND stmt_date = (SELECT MAX(stmt_date) FROM archive_open_position WHERE {pos_where})
+        GROUP BY asset_category, symbol, description
+    ''', pos_params + pos_params)
+
+    stock_mv = 0.0
+    etf_mv = 0.0
+    opt_mv = 0.0
+    for asset_category, symbol, description, val in cursor.fetchall():
+        cat = (asset_category or '').upper()
+        if not cat:
+            cat = _infer_category(symbol, description)
+        v = safe_float(val)
+        if cat == 'ETF':
+            etf_mv += v
+        elif cat == 'OPT':
+            opt_mv += v
+        else:
+            stock_mv += v
+
+    # 真实杠杆率 = 总敞口 / 净资产（期权取绝对值，因为做空期权也创造敞口）
+    gross_exposure = stock_mv + etf_mv + abs(opt_mv)
+    leverage = (gross_exposure / net_liq) if net_liq else 0
 
     # 利息应计（融资成本）
     int_sql = '''
@@ -1704,17 +1754,16 @@ def get_leverage_metrics(conn, account_id=None):
         cursor.execute(short_sql.format(where='CAST(shares_borrowed AS REAL) > 0'))
     short_shares = safe_float(cursor.fetchone()[0])
 
-    net_liq = safe_float(es_row[2]) if es_row else 0
-    stock_mv = safe_float(es_row[3]) if es_row else 0
-    leverage = (stock_mv / net_liq) if net_liq else 0
-
     return {
         'netLiquidation': round(net_liq, 2),
         'stockMarketValue': round(stock_mv, 2),
+        'etfMarketValue': round(etf_mv, 2),
+        'optionMarketValue': round(opt_mv, 2),
+        'grossExposure': round(gross_exposure, 2),
         'leverageRatio': round(leverage, 2),
         'totalInterestCost': round(abs(interest_cost), 2),
         'shortSharesTotal': round(short_shares, 0),
-        'asOfDate': es_row[0] if es_row else None
+        'asOfDate': None
     }
 
 
@@ -2951,6 +3000,17 @@ def generate_dashboard_data(conn, account_id=None, label='COMBINED'):
         'fundValue': 0, 'bondValue': 0, 'commodityValue': 0, 'dividendAccruals': 0,
         'interestAccruals': 0, 'cashByCurrency': [], 'positionTotal': 0
     })
+
+    # Fix leverage_metrics to be consistent with balance_breakdown
+    # (get_leverage_metrics may return 0 for combined accounts due to SQL quirks)
+    leverage_metrics['netLiquidation'] = round(balance_breakdown.get('netLiquidation', leverage_metrics.get('netLiquidation', 0)), 2)
+    leverage_metrics['stockMarketValue'] = round(balance_breakdown.get('stockValue', leverage_metrics.get('stockMarketValue', 0)), 2)
+    leverage_metrics['etfMarketValue'] = round(balance_breakdown.get('etfValue', leverage_metrics.get('etfMarketValue', 0)), 2)
+    leverage_metrics['optionMarketValue'] = round(balance_breakdown.get('optionValue', leverage_metrics.get('optionMarketValue', 0)), 2)
+    gross_exp = abs(leverage_metrics.get('stockMarketValue', 0)) + abs(leverage_metrics.get('etfMarketValue', 0)) + abs(leverage_metrics.get('optionMarketValue', 0))
+    leverage_metrics['grossExposure'] = round(gross_exp, 2)
+    net_liq_val = leverage_metrics.get('netLiquidation', 0)
+    leverage_metrics['leverageRatio'] = round(gross_exp / net_liq_val, 2) if net_liq_val else 0
 
     # New extension data
     position_timeline = _compute('position_timeline', lambda: get_position_timeline(conn, account_id), {'symbols': [], 'holdings': {}, 'turnoverRank': [], 'holdingPeriodRank': []})

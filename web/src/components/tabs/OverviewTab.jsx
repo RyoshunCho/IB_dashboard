@@ -470,13 +470,16 @@ export default function OverviewTab() {
           <div className="mb-4 text-lg font-semibold">杠杆 & 资金效率</div>
           {(() => {
             const lm = data.leverageMetrics || {};
-            const hasData = lm.asOfDate != null;
+            const hasData = (lm.netLiquidation || 0) !== 0;
             if (!hasData) return <div className="py-10 text-center text-[var(--gray)]">暂无杠杆数据</div>;
             const stats = [
-              { label: '净资产', value: fmtCur(lm.netLiquidation, displayCurrency) },
-              { label: '股票市值', value: fmtCur(lm.stockMarketValue, displayCurrency) },
+              { label: '净资产', value: fmtCur(convertCurrency(lm.netLiquidation || 0, displayCurrency, baseCurrency, fxRates), displayCurrency) },
+              { label: '股票市值', value: fmtCur(convertCurrency(lm.stockMarketValue || 0, displayCurrency, baseCurrency, fxRates), displayCurrency) },
+              { label: 'ETF 市值', value: fmtCur(convertCurrency(lm.etfMarketValue || 0, displayCurrency, baseCurrency, fxRates), displayCurrency) },
+              { label: '期权市值', value: fmtCur(convertCurrency(lm.optionMarketValue || 0, displayCurrency, baseCurrency, fxRates), displayCurrency) },
+              { label: '总敞口', value: fmtCur(convertCurrency(lm.grossExposure || 0, displayCurrency, baseCurrency, fxRates), displayCurrency) },
               { label: '杠杆率', value: `${fmtNum(lm.leverageRatio, 2)}x` },
-              { label: '累计利息成本', value: fmtCur(lm.totalInterestCost, displayCurrency), danger: Number(lm.totalInterestCost) > 0 },
+              { label: '累计利息成本', value: fmtCur(convertCurrency(lm.totalInterestCost || 0, displayCurrency, baseCurrency, fxRates), displayCurrency), danger: Number(lm.totalInterestCost) > 0 },
               { label: '做空股数合计', value: fmtNum(lm.shortSharesTotal, 0) },
             ];
             return (

@@ -42,10 +42,10 @@ export default function RiskRadar({ data }) {
     <div className="space-y-4">
       <div className="text-sm font-semibold">风险雷达</div>
       <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
-        <Stat label="最大个股占比" value={fmtPct(concentration.singleStockMaxPct)} />
-        <Stat label="Top5 占比" value={fmtPct(concentration.top5Pct)} />
+        <Stat label="最大个股占比" value={fmtPct((concentration.singleStockMaxPct || 0) / 100)} />
+        <Stat label="Top5 占比" value={fmtPct((concentration.top5Pct || 0) / 100)} />
         <Stat label="总持仓数" value={concentration.totalPositions || 0} />
-        <Stat label="年化波动" value={fmtPct(scores.volatility)} />
+        <Stat label="年化波动" value={fmtPct((scores.volatility || 0) / 100)} />
       </div>
       <ECharts option={option} style={{ height: 300 }} />
     </div>

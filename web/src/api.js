@@ -1,12 +1,22 @@
 const API_BASE = '';
 const DEFAULT_TIMEOUT = 30000;
 
+function getToken() {
+  try {
+    return localStorage.getItem('ib_dashboard_token');
+  } catch {
+    return null;
+  }
+}
+
 async function fetchJson(path, options = {}) {
   const controller = new AbortController();
   const timeout = options.timeout || DEFAULT_TIMEOUT;
   const timer = setTimeout(() => controller.abort(), timeout);
 
+  const token = getToken();
   const headers = {
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...(options.headers || {}),
   };
 
@@ -17,6 +27,10 @@ async function fetchJson(path, options = {}) {
       signal: controller.signal,
     });
     if (!resp.ok) {
+      if (resp.status === 401) {
+        localStorage.removeItem('ib_dashboard_token');
+        throw new Error('登录已过期，请重新登录');
+      }
       const err = await resp.text();
       throw new Error(`HTTP ${resp.status}: ${err}`);
     }
@@ -32,6 +46,11 @@ async function fetchJson(path, options = {}) {
 }
 
 export const api = {
+  // Auth
+  login: (username, password) => fetchJson('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password }) }),
+  register: (username, password) => fetchJson('/api/auth/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username, password }) }),
+  me: () => fetchJson('/api/auth/me'),
+
   // Dashboard
   accounts: () => fetchJson('/api/accounts'),
   dashboard: (alias) => fetchJson(`/api/dashboard/${alias}`),

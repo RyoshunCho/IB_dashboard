@@ -12,8 +12,32 @@ from pathlib import Path
 
 from flask import Flask, request, jsonify, send_from_directory
 from werkzeug.utils import secure_filename
+from functools import wraps
 import redis
 from rq import Queue
+import jwt
+
+# ------------------------------------------------------------------
+# Auth Config
+# ------------------------------------------------------------------
+_AUTH_CONFIG = {
+    "jwt_secret": os.environ.get("JWT_SECRET", "ib-dashboard-personal-secret-key-2026"),
+    "jwt_expiry_hours": 168,  # 7 days
+}
+
+def _require_auth(fn):
+    @wraps(fn)
+    def decorated(*args, **kwargs):
+        auth_header = request.headers.get("Authorization", "")
+        if not auth_header.startswith("Bearer "):
+            return jsonify({"error": "Unauthorized"}), 401
+        token = auth_header[7:]
+        try:
+            jwt.decode(token, _AUTH_CONFIG["jwt_secret"], algorithms=["HS256"])
+        except Exception:
+            return jsonify({"error": "Invalid or expired token"}), 401
+        return fn(*args, **kwargs)
+    return decorated
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from db.postgres_client import get_cursor, execute, execute_one
@@ -29,6 +53,18 @@ UPLOAD_DIR = os.path.join(APP_DIR, "uploads")
 BACKUP_DIR = os.path.join(APP_DIR, "backups")
 DATA_DIR = os.path.join(APP_DIR, "data")
 CONFIG_DIR = os.path.join(APP_DIR, "config")
+
+_USERS_FILE = os.path.join(CONFIG_DIR, "users.json")
+
+def _load_users():
+    if os.path.exists(_USERS_FILE):
+        with open(_USERS_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    return {}
+
+def _save_users(users):
+    with open(_USERS_FILE, "w", encoding="utf-8") as f:
+        json.dump(users, f, indent=2, ensure_ascii=False)
 MAX_UPLOAD_MB = int(os.environ.get("MAX_UPLOAD_MB", "200"))
 def _safe_float(v):
     try:
@@ -38,10 +74,24 @@ def _safe_float(v):
 
 
 def _get_personal_user_id():
+    # 1. 优先从数据库读取
     try:
         rows = execute("SELECT DISTINCT user_id FROM daily_nav LIMIT 2")
         if len(rows) == 1:
             return str(rows[0]["user_id"])
+    except Exception:
+        pass
+    # 2. 从现有的 dashboard json 文件名推断 user_id
+    try:
+        import glob, re
+        pattern = os.path.join(DATA_DIR, "dashboard_*_*.json")
+        for f in glob.glob(pattern):
+            basename = os.path.basename(f)
+            m = re.match(r"dashboard_.+_(.+)\.json", basename)
+            if m:
+                uid = m.group(1)
+                if uid and uid not in ("demo", "personal", "0") and os.path.getsize(f) > 1000:
+                    return uid
     except Exception:
         pass
     return "personal"
@@ -80,6 +130,64 @@ def add_security_headers(response):
 @app.route("/<path:path>", methods=["OPTIONS"])
 def cors_preflight(path):
     return jsonify({"ok": True}), 200
+
+
+# ------------------------------------------------------------------
+# Auth API
+# ------------------------------------------------------------------
+@app.route("/api/auth/register", methods=["POST"])
+def api_register():
+    data = request.get_json(force=True) or {}
+    username = (data.get("username") or "").strip()
+    password = (data.get("password") or "").strip()
+    if not username or not password:
+        return jsonify({"error": "用户名和密码不能为空"}), 400
+    if len(password) < 6:
+        return jsonify({"error": "密码至少 6 位"}), 400
+    users = _load_users()
+    if username in users:
+        return jsonify({"error": "用户名已存在"}), 409
+    from werkzeug.security import generate_password_hash
+    users[username] = {"password_hash": generate_password_hash(password)}
+    _save_users(users)
+    return jsonify({"success": True, "message": "注册成功"})
+
+
+@app.route("/api/auth/login", methods=["POST"])
+def api_login():
+    data = request.get_json(force=True) or {}
+    username = (data.get("username") or "").strip()
+    password = (data.get("password") or "").strip()
+    users = _load_users()
+    user = users.get(username)
+    if not user:
+        return jsonify({"error": "用户名或密码错误"}), 401
+    from werkzeug.security import check_password_hash
+    if not check_password_hash(user["password_hash"], password):
+        return jsonify({"error": "用户名或密码错误"}), 401
+    token = jwt.encode(
+        {
+            "sub": username,
+            "iat": datetime.utcnow(),
+            "exp": datetime.utcnow() + timedelta(hours=_AUTH_CONFIG["jwt_expiry_hours"]),
+        },
+        _AUTH_CONFIG["jwt_secret"],
+        algorithm="HS256",
+    )
+    return jsonify({"success": True, "token": token, "username": username})
+
+
+@app.route("/api/auth/me", methods=["GET"])
+def api_me():
+    auth_header = request.headers.get("Authorization", "")
+    if not auth_header.startswith("Bearer "):
+        return jsonify({"authenticated": False}), 200
+    token = auth_header[7:]
+    try:
+        payload = jwt.decode(token, _AUTH_CONFIG["jwt_secret"], algorithms=["HS256"])
+        return jsonify({"authenticated": True, "username": payload.get("sub")})
+    except Exception:
+        return jsonify({"authenticated": False}), 200
 
 
 # ------------------------------------------------------------------
@@ -140,6 +248,7 @@ def api_settings_get():
 
 
 @app.route("/api/settings", methods=["POST"])
+@_require_auth
 def api_settings_post():
     data = request.get_json(force=True) or {}
     settings = _load_settings()
@@ -309,6 +418,7 @@ def api_positions():
 # Upload
 # ------------------------------------------------------------------
 @app.route("/api/upload/xml", methods=["POST"])
+@_require_auth
 def api_upload_xml():
     if "file" not in request.files:
         return jsonify({"error": "No file part"}), 400
@@ -407,6 +517,16 @@ def _generate_dashboard_for_account(account_id: str):
         pass
 
     json_path = os.path.join(DATA_DIR, f"dashboard_{account_id}_{PERSONAL_USER_ID}.json")
+    if not os.path.exists(json_path):
+        # 大小写不敏感匹配（如 u12672188 -> U12345678）
+        target_lower = os.path.basename(json_path).lower()
+        try:
+            for f in os.listdir(DATA_DIR):
+                if f.lower() == target_lower:
+                    json_path = os.path.join(DATA_DIR, f)
+                    break
+        except Exception:
+            pass
     if os.path.exists(json_path):
         try:
             with open(json_path, "r", encoding="utf-8") as f:
@@ -492,6 +612,7 @@ def _run_manual_sync(job_id: str, token: str, query_id: str):
 
 
 @app.route("/api/flex-sync", methods=["POST"])
+@_require_auth
 def api_flex_sync():
     settings = _load_settings()
     token = settings.get("token", "").strip()
@@ -571,6 +692,7 @@ def api_market_settings_get():
 
 
 @app.route("/api/market/settings", methods=["POST"])
+@_require_auth
 def api_market_settings_post():
     data = request.get_json(force=True) or {}
     settings = _load_market_settings()
@@ -635,6 +757,7 @@ def _run_market_update(job_id: str):
 
 
 @app.route("/api/market/update", methods=["POST"])
+@_require_auth
 def api_market_update():
     job_id = str(uuid.uuid4())
     _manual_market_jobs[job_id] = {
@@ -656,6 +779,7 @@ def api_market_update_status(job_id):
 
 
 @app.route("/api/market/test/<source>", methods=["POST"])
+@_require_auth
 def api_market_test(source):
     data = request.get_json(force=True) or {}
     api_key = data.get("api_key", "")
@@ -745,6 +869,7 @@ def api_market_test(source):
 
 
 @app.route("/api/market/test/yahoo/option", methods=["POST"])
+@_require_auth
 def api_market_test_yahoo_option():
     """测试 Yahoo Finance 期权行情（示例：QQQ 远期看涨期权，流动性高且不易过期）。"""
     try:
@@ -802,6 +927,7 @@ def api_webull_status():
 
 
 @app.route("/api/market/webull/mfa", methods=["POST"])
+@_require_auth
 def api_webull_mfa():
     data = request.get_json(force=True) or {}
     account = data.get("email", "").strip()
@@ -819,6 +945,7 @@ def api_webull_mfa():
 
 
 @app.route("/api/market/webull/token", methods=["POST"])
+@_require_auth
 def api_webull_token():
     """手动注入 Webull Token（绕过登录/拼图验证）。"""
     data = request.get_json(force=True) or {}
@@ -845,6 +972,7 @@ def api_webull_token():
 
 
 @app.route("/api/market/webull/login", methods=["POST"])
+@_require_auth
 def api_webull_login():
     data = request.get_json(force=True) or {}
     email = data.get("email", "").strip()
@@ -879,6 +1007,7 @@ def api_webull_login():
 
 
 @app.route("/api/market/webull/logout", methods=["POST"])
+@_require_auth
 def api_webull_logout():
     if os.path.exists(WEBULL_CREDENTIALS_FILE):
         os.remove(WEBULL_CREDENTIALS_FILE)

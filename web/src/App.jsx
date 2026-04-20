@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { Routes, Route, useParams, useNavigate, useLocation } from 'react-router-dom';
 import { useDashboardStore } from './stores/dashboardStore';
+import { useAuthStore } from './stores/authStore';
 import Layout from './components/Layout';
 import OverviewTab from './components/tabs/OverviewTab';
 import PerformanceTab from './components/tabs/PerformanceTab';
@@ -8,6 +9,7 @@ import PositionsTab from './components/tabs/PositionsTab';
 import DetailsTab from './components/tabs/DetailsTab';
 import ChangesTab from './components/tabs/ChangesTab';
 import HelpPage from './pages/HelpPage';
+import LoginPage from './pages/LoginPage';
 
 function DashboardRoute() {
   const { account, tab } = useParams();
@@ -94,13 +96,34 @@ function DashboardRoute() {
   );
 }
 
-export default function App() {
+function AppRoutes() {
+  const token = useAuthStore((s) => s.token);
+  const isLoading = useAuthStore((s) => s.isLoading);
+  const checkAuth = useAuthStore((s) => s.checkAuth);
+
+  useEffect(() => {
+    checkAuth();
+  }, []);
+
+  if (isLoading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center">
+        <div className="text-lg text-[var(--gray)]">加载中...</div>
+      </div>
+    );
+  }
+
   return (
     <Routes>
+      <Route path="/login" element={token ? <DashboardRoute /> : <LoginPage />} />
       <Route path="/help" element={<HelpPage />} />
       <Route path="/" element={<DashboardRoute />} />
       <Route path="/:account" element={<DashboardRoute />} />
       <Route path="/:account/:tab" element={<DashboardRoute />} />
     </Routes>
   );
+}
+
+export default function App() {
+  return <AppRoutes />;
 }

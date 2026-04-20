@@ -706,12 +706,24 @@ def get_dividend_tracker(conn, account_id=None):
     ''', params)
     yields = []
     for sym, ann in cursor.fetchall():
-        cursor.execute('''
-            SELECT CAST(position_value AS REAL) FROM archive_open_position
-            WHERE stmt_account_id = ? AND symbol = ?
-            ORDER BY stmt_date DESC LIMIT 1
-        ''', (account_id or '', sym))
-        pv = safe_float(cursor.fetchone()[0]) if account_id else 0
+        if account_id:
+            cursor.execute('''
+                SELECT CAST(position_value AS REAL) FROM archive_open_position
+                WHERE stmt_account_id = ? AND symbol = ?
+                ORDER BY stmt_date DESC LIMIT 1
+            ''', (account_id, sym))
+            row = cursor.fetchone()
+            pv = safe_float(row[0]) if row else 0
+        else:
+            # Combined: aggregate position value across all accounts for this symbol
+            cursor.execute('''
+                SELECT COALESCE(SUM(CAST(position_value AS REAL) * COALESCE(NULLIF(fx_rate_to_base, ''), 1)), 0)
+                FROM archive_open_position
+                WHERE symbol = ?
+                  AND stmt_date = (SELECT MAX(stmt_date) FROM archive_open_position WHERE symbol = ?)
+            ''', (sym, sym))
+            row = cursor.fetchone()
+            pv = safe_float(row[0]) if row else 0
         yields.append({
             'symbol': sym,
             'annualDividend': round(safe_float(ann), 2),
