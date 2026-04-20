@@ -2,12 +2,20 @@
 
 # IB FlexQuery 数据拉取脚本
 # 支持自动重试，直到报表生成完成
+# 使用前请设置环境变量 IB_QUERY_ID 和 IB_TOKEN
 
-QUERY_ID="YOUR_QUERY_ID"
-TOKEN="YOUR_IB_TOKEN"
-OUTPUT_FILE="/Users/mc/ib_dashboard/data/ib_statement.xml"
+QUERY_ID="${IB_QUERY_ID:-YOUR_QUERY_ID}"
+TOKEN="${IB_TOKEN:-YOUR_TOKEN}"
+OUTPUT_FILE="${OUTPUT_FILE:-./data/ib_statement.xml}"
 MAX_RETRIES=30
 RETRY_DELAY=15
+
+if [ "$QUERY_ID" = "YOUR_QUERY_ID" ] || [ "$TOKEN" = "YOUR_TOKEN" ]; then
+    echo "❌ 请设置环境变量 IB_QUERY_ID 和 IB_TOKEN"
+    echo "   export IB_QUERY_ID=你的QueryID"
+    echo "   export IB_TOKEN=你的Token"
+    exit 1
+fi
 
 IB_URL="https://gdcdyn.interactivebrokers.com/AccountManagement/FlexWebService/GetStatement?q=${QUERY_ID}&t=${TOKEN}&v=3"
 

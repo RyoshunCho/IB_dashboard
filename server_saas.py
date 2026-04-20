@@ -48,7 +48,9 @@ redis_conn = redis.from_url(REDIS_URL)
 queue = Queue(connection=redis_conn)
 
 app = Flask(__name__)
-app.config["JWT_SECRET_KEY"] = os.environ.get("JWT_SECRET_KEY", "change_this_to_a_very_long_random_string_for_production_32bytes_min")
+app.config["JWT_SECRET_KEY"] = os.environ.get("JWT_SECRET_KEY", "")
+if not app.config["JWT_SECRET_KEY"]:
+    raise RuntimeError("JWT_SECRET_KEY environment variable is required")
 app.config["JWT_ACCESS_TOKEN_EXPIRES"] = timedelta(days=7)
 app.config["MAX_CONTENT_LENGTH"] = MAX_UPLOAD_MB * 1024 * 1024
 jwt = JWTManager(app)

@@ -7,20 +7,30 @@
 # 3. 获取 K 线数据
 # 4. 检查期权到期并发送提醒
 # 5. 发送每日摘要
+#
+# 使用前请设置环境变量 IB_QUERY_ID 和 IB_TOKEN
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DASHBOARD_DIR="$(dirname "$SCRIPT_DIR")"
 DATA_DIR="$DASHBOARD_DIR/data"
+
+QUERY_ID="${IB_QUERY_ID:-YOUR_QUERY_ID}"
+TOKEN="${IB_TOKEN:-YOUR_TOKEN}"
+
+if [ "$QUERY_ID" = "YOUR_QUERY_ID" ] || [ "$TOKEN" = "YOUR_TOKEN" ]; then
+    echo "❌ 请设置环境变量 IB_QUERY_ID 和 IB_TOKEN"
+    echo "   export IB_QUERY_ID=你的QueryID"
+    echo "   export IB_TOKEN=你的Token"
+    exit 1
+fi
+
+IB_FLEX_URL="https://gdcdyn.interactivebrokers.com/AccountManagement/FlexWebService/GetStatement?q=${QUERY_ID}&t=${TOKEN}&v=3"
 
 echo "🚀 开始刷新 IB 仪表盘数据..."
 echo "📂 工作目录：$DASHBOARD_DIR"
 echo ""
 
 # 1. 从 IB 拉取数据
-QUERY_ID="YOUR_QUERY_ID"
-TOKEN="YOUR_IB_TOKEN"
-IB_FLEX_URL="https://gdcdyn.interactivebrokers.com/AccountManagement/FlexWebService/GetStatement?q=${QUERY_ID}&t=${TOKEN}&v=3"
-
 echo "📥 1. 从 IB 拉取持仓数据..."
 curl -s -A "Python/3.11" "$IB_FLEX_URL" > "$DATA_DIR/ib_statement.xml"
 

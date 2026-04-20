@@ -33,8 +33,15 @@ if [ -f "$PROJECT_DIR/config/.env" ]; then
 fi
 set +a
 
-QUERY_ID="${IB_QUERY_ID:-YOUR_QUERY_ID}"
-TOKEN="${IB_TOKEN:-YOUR_IB_TOKEN}"
+QUERY_ID="${IB_QUERY_ID:-}"
+TOKEN="${IB_TOKEN:-}"
+
+if [ -z "$QUERY_ID" ] || [ -z "$TOKEN" ]; then
+    echo "❌ 请设置环境变量 IB_QUERY_ID 和 IB_TOKEN"
+    echo "   export IB_QUERY_ID=你的QueryID"
+    echo "   export IB_TOKEN=你的Token"
+    exit 1
+fi
 IB_URL="https://gdcdyn.interactivebrokers.com/AccountManagement/FlexWebService/GetStatement?q=${QUERY_ID}&t=${TOKEN}&v=3"
 
 # 尝试拉取（最多重试 3 次）

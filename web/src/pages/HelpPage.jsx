@@ -109,7 +109,7 @@ export default function HelpPage() {
               <div>
                 <div className="mb-2 font-semibold">4. 获取 Query ID 与 Token</div>
                 <div className="text-sm text-[var(--gray)]">
-                  保存模板后，系统会生成一个 <b>Query ID</b>（通常是一串数字，如 <code>YOUR_QUERY_ID</code>）。
+                  保存模板后，系统会生成一个 <b>Query ID</b>（通常是一串数字，如 <code>1234567</code>）。
                   <br />
                   然后进入 <b>Flex Web Service</b> 页面，勾选 <b>Flex Web Service Status</b> 启用服务。在页面中间的 <b>Current Token</b> 一栏会显示一长串数字，这就是你的 <b>Token</b>。请务必点击页面下方的 <b>Save</b> 按钮保存，并将这串 Token 复制记录下来，后续填入本系统「设置 → IB 自动同步」中即可实现自动拉取。
                 </div>
@@ -157,7 +157,7 @@ export default function HelpPage() {
           <Step n={5} title="切换账户与 Tab 导航">
             导入多个账户后，页面左上角会出现账户下拉框，你可以：
             <ul className="mt-2 list-disc space-y-1 pl-5">
-              <li>选择单个账户（如 U12345679）查看该账户的独立数据。</li>
+              <li>选择单个账户（如 U12345678）查看该账户的独立数据。</li>
               <li>选择 <b>Combined（合并视图）</b> 查看所有账户的汇总分析，包含跨账户的持仓去重、业绩合并、现金流归因等。</li>
             </ul>
             <div className="mt-3">

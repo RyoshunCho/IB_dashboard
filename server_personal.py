@@ -20,8 +20,13 @@ import jwt
 # ------------------------------------------------------------------
 # Auth Config
 # ------------------------------------------------------------------
+import secrets
+_jwt_secret = os.environ.get("JWT_SECRET", "")
+if not _jwt_secret:
+    _jwt_secret = secrets.token_urlsafe(32)
+    print("⚠️  WARNING: JWT_SECRET not set. Using a random key (tokens will not survive restart).")
 _AUTH_CONFIG = {
-    "jwt_secret": os.environ.get("JWT_SECRET", "ib-dashboard-personal-secret-key-2026"),
+    "jwt_secret": _jwt_secret,
     "jwt_expiry_hours": 168,  # 7 days
 }
 
@@ -518,7 +523,7 @@ def _generate_dashboard_for_account(account_id: str):
 
     json_path = os.path.join(DATA_DIR, f"dashboard_{account_id}_{PERSONAL_USER_ID}.json")
     if not os.path.exists(json_path):
-        # 大小写不敏感匹配（如 u12672188 -> U12345678）
+        # 大小写不敏感匹配（如 u12345678 -> U12345678）
         target_lower = os.path.basename(json_path).lower()
         try:
             for f in os.listdir(DATA_DIR):

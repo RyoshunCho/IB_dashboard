@@ -1,6 +1,6 @@
 {
-  "token": "YOUR_IB_TOKEN",
-  "query_id": "YOUR_QUERY_ID",
+  "token": "",
+  "query_id": "",
   "auto_sync": true,
   "sync_interval_minutes": 1440
 }
