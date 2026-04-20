@@ -2,7 +2,7 @@
 
 IB 投资组合看板，支持多账户管理、IB FlexQuery 自动同步、实时行情刷新、持仓分析、业绩归因等功能。
 
-> 支持两种部署模式：SaaS 多租户版 和 Personal 单用户本地版。
+> 本地单用户部署，数据存储在本地 PostgreSQL，无需联网即可查看分析结果。
 
 ---
 
@@ -63,23 +63,23 @@ cd ..
 
 ### 4. 配置环境变量
 
-复制 `.env.example`（如有）或手动创建 `config/.env`：
+复制 `config/.env.example` 为 `config/.env` 并填入你的凭证：
 
 ```bash
-# IB FlexQuery 凭证（用于自动同步）
-IB_QUERY_ID=你的QueryID
-IB_TOKEN=你的Token
-
-# JWT 密钥（SaaS 版必填，Personal 版可选）
-JWT_SECRET_KEY=your-very-long-random-string-min-32-bytes
-
-# 数据库（默认本地 PostgreSQL）
-DATABASE_URL=postgresql://user:pass@localhost:5432/ib_dashboard
-REDIS_URL=redis://localhost:6379/0
-
-# 可选：代理设置（中国大陆访问 IB API 可能需要）
-IB_PROXY=http://127.0.0.1:7890
+cp config/.env.example config/.env
+# 编辑 config/.env
 ```
+
+需要填写的环境变量：
+
+| 变量 | 说明 |
+|------|------|
+| `IB_QUERY_ID` | IB FlexQuery ID |
+| `IB_TOKEN` | IB FlexQuery Token |
+| `JWT_SECRET_KEY` | JWT 密钥（建议设置固定值，否则重启后需重新登录）|
+| `DATABASE_URL` | PostgreSQL 连接地址 |
+| `REDIS_URL` | Redis 连接地址 |
+| `IB_PROXY` | 代理地址（可选，中国大陆访问 IB API 可能需要）|
 
 > 如何获取 IB Query ID 和 Token：登录 [IB Account Management](https://www.interactivebrokers.co.uk/) → Reports → Flex Queries → 创建 Activity 模板 → 保存后获得 Query ID；进入 Flex Web Service 页面启用服务并获取 Token。
 
@@ -92,23 +92,13 @@ psql -d ib_dashboard -f db/schema.sql
 
 ### 6. 启动服务
 
-**Personal 版（单用户本地部署）**
+**启动服务**
 
 ```bash
 python server_personal.py
 ```
 
 访问 `http://localhost:8080`
-
-**SaaS 版（多租户）**
-
-```bash
-# 开发模式
-python server_saas.py
-
-# 生产模式（Gunicorn）
-gunicorn -w 2 -b 0.0.0.0:8080 --timeout 120 server_saas:app
-```
 
 **RQ Worker（后台任务，用于自动同步）**
 
@@ -155,7 +145,7 @@ rq worker --url redis://localhost:6379/0
 }
 ```
 
-> 密码可通过 `server_saas.py` 中的 `hash_password()` 函数生成。
+> 密码可通过 `server_personal.py` 中的 `hash_password()` 函数生成。
 
 ### 功能开关
 
@@ -173,8 +163,7 @@ export const FEATURES = {
 ## 目录结构
 
 ```
-├── server_personal.py          # Personal 版后端入口
-├── server_saas.py              # SaaS 版后端入口
+├── server_personal.py          # 后端入口
 ├── config/                     # 配置文件
 ├── db/                         # 数据库 schema 和客户端
 ├── scripts/                    # 数据导入、同步、行情脚本
@@ -183,8 +172,7 @@ export const FEATURES = {
 │   ├── market_data.py          # 实时行情刷新
 │   └── auto_refresh.sh         # 一键刷新脚本
 ├── workers/                    # RQ 后台任务
-│   ├── jobs.py                 # SaaS 版任务
-│   └── jobs_personal.py        # Personal 版任务
+│   └── jobs_personal.py        # 后台任务
 ├── web/                        # React 前端
 │   ├── src/
 │   └── dist/                   # 生产构建产物

@@ -1,5 +1,5 @@
--- IB Dashboard SaaS PostgreSQL Schema
--- Multi-tenant design with incremental cost-basis support
+-- IB Dashboard PostgreSQL Schema
+-- Supports single-user personal deployment with incremental cost-basis
 
 -- ------------------------------------------------------------------
 -- 1. Users & Profiles
