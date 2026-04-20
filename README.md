@@ -77,11 +77,14 @@ cp config/.env.example config/.env
 | `IB_QUERY_ID` | IB FlexQuery ID |
 | `IB_TOKEN` | IB FlexQuery Token |
 | `JWT_SECRET_KEY` | JWT 密钥（建议设置固定值，否则重启后需重新登录）|
-| `DATABASE_URL` | PostgreSQL 连接地址 |
+| `DATABASE_URL` | PostgreSQL 连接地址（优先使用，兼容 Neon） |
 | `REDIS_URL` | Redis 连接地址 |
 | `IB_PROXY` | 代理地址（可选，中国大陆访问 IB API 可能需要）|
 
 > 如何获取 IB Query ID 和 Token：登录 [IB Account Management](https://www.interactivebrokers.co.uk/) → Reports → Flex Queries → 创建 Activity 模板 → 保存后获得 Query ID；进入 Flex Web Service 页面启用服务并获取 Token。
+
+- 已设置 `DATABASE_URL` 时，后端会优先使用该连接串，适用于 Neon 等托管 PostgreSQL。
+- 未设置 `DATABASE_URL` 时，后端会回退到 `DB_HOST`、`DB_PORT`、`DB_NAME`、`DB_USER`、`DB_PASSWORD`。
 
 ### 5. 初始化数据库
 

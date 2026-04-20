@@ -8,18 +8,24 @@ import psycopg2
 from psycopg2.extras import RealDictCursor
 from psycopg2.pool import ThreadedConnectionPool
 
-# Read from env; fallback to local docker-compose defaults
-DB_HOST = os.environ.get("DB_HOST", "localhost")
-DB_PORT = int(os.environ.get("DB_PORT", "5432"))
-DB_NAME = os.environ.get("DB_NAME", "ib_dashboard")
-DB_USER = os.environ.get("DB_USER", os.environ.get("USER", "postgres"))
-DB_PASSWORD = os.environ.get("DB_PASSWORD", "")
+from utils.env_bootstrap import load_project_env
+
+load_project_env()
 
 _connection_pool: Optional[ThreadedConnectionPool] = None
 
 
 def _get_dsn():
-    return f"host={DB_HOST} port={DB_PORT} dbname={DB_NAME} user={DB_USER} password={DB_PASSWORD}"
+    database_url = os.environ.get("DATABASE_URL", "").strip()
+    if database_url:
+        return database_url
+
+    db_host = os.environ.get("DB_HOST", "localhost")
+    db_port = int(os.environ.get("DB_PORT", "5432"))
+    db_name = os.environ.get("DB_NAME", "ib_dashboard")
+    db_user = os.environ.get("DB_USER", os.environ.get("USER", "postgres"))
+    db_password = os.environ.get("DB_PASSWORD", "")
+    return f"host={db_host} port={db_port} dbname={db_name} user={db_user} password={db_password}"
 
 
 def init_pool(min_conn=1, max_conn=20):

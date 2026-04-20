@@ -17,6 +17,10 @@ import redis
 from rq import Queue
 import jwt
 
+from utils.env_bootstrap import load_project_env
+
+load_project_env()
+
 # ------------------------------------------------------------------
 # Auth Config
 # ------------------------------------------------------------------
